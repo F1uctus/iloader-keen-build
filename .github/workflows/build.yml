@@ -46,6 +46,34 @@ jobs:
           key: windows-bun-${{ hashFiles('bun.lock', 'package.json') }}
           restore-keys: |
             windows-bun-
+      - name: Identify iLoader in GrandSlam requests
+        shell: python
+        run: |
+          import hashlib, io, tarfile, urllib.request, tomllib
+          from pathlib import Path
+          root = Path("src-tauri")
+          lock = root / "Cargo.lock"
+          text = lock.read_text()
+          pkg, = [v for v in tomllib.loads(text)["package"] if v["name"] == "isideload"]
+          assert pkg["version"] == "1.0.0"
+          data = urllib.request.urlopen("https://static.crates.io/crates/isideload/isideload-1.0.0.crate", timeout=60).read()
+          assert hashlib.sha256(data).hexdigest() == pkg["checksum"]
+          with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+              archive.extractall("vendor", filter="data")
+          lib = Path("vendor/isideload-1.0.0/src")
+          def edit(p, old, new):
+              t = p.read_text(encoding="utf-8")
+              assert t.count(old) == 1, str(p)
+              p.write_text(t.replace(old, new), encoding="utf-8")
+          anchor = '        let mut headers = reqwest::header::HeaderMap::new();'
+          edit(lib / "auth/grandslam.rs", anchor, anchor + """
+                  headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("iloader"));
+                  headers.insert("X-Apple-I-Client-Bundle-Id", HeaderValue::from_static("me.nabdev.iloader"));""")
+          edit(lib / "anisette/mod.rs", 'let mut cpd = plist!(dict {', 'let mut cpd = plist!(dict {\n            "capp": "iloader",')
+          manifest = root / "Cargo.toml"
+          with manifest.open("a", encoding="utf-8") as f:
+              f.write('\n[patch.crates-io]\nisideload = { path = "../vendor/isideload-1.0.0" }\n')
+          edit(lock, 'source = "' + pkg["source"] + '"\nchecksum = "' + pkg["checksum"] + '"\n', '')
       - name: Resolve build dependencies
         run: |
           if (!(Get-Command perl -ErrorAction SilentlyContinue)) { choco install strawberryperl -y --no-progress }
@@ -59,7 +87,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path artifact | Out-Null
           Copy-Item src-tauri/target/release/iloader.exe, LICENSE, LICENSE-BRANDING -Destination artifact
-          "Unofficial build based on https://github.com/nab138/iloader v2.4.6. Reads client info from the selected Anisette V3 server." | Set-Content artifact/NOTICE.txt
+          "Unofficial build based on https://github.com/nab138/iloader v2.4.6. Names the calling application and reads client info from the selected Anisette V3 server." | Set-Content artifact/NOTICE.txt
           (Get-FileHash artifact/iloader.exe).Hash | Tee-Object -FilePath artifact/SHA256.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
